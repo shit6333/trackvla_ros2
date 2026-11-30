@@ -204,3 +204,32 @@ def limit_segment(
         angular_z=segment.angular_z * factor,
         duration=segment.duration,
     )
+
+
+def clip_segment(
+    segment: VelocitySegment,
+    max_linear: float,
+    max_lateral: float,
+    max_angular: float,
+) -> VelocitySegment:
+    """
+    Clip each axis independently to the robot's limits.
+
+    The alternative to limit_segment for a backend whose closed-loop
+    evaluation clipped per axis, so that the deployed base reproduces the
+    evaluated behaviour rather than the shape-preserving one. GroupFPV
+    closed-loop evaluation (eval_policy.py drive()) clips v to v_max and w to
+    w_max separately. A non-finite axis becomes zero.
+    """
+    def clip(value, limit):
+        if not math.isfinite(value):
+            return 0.0
+        limit = abs(limit)
+        return max(-limit, min(limit, value))
+
+    return VelocitySegment(
+        linear_x=clip(segment.linear_x, max_linear),
+        linear_y=clip(segment.linear_y, max_lateral),
+        angular_z=clip(segment.angular_z, max_angular),
+        duration=segment.duration,
+    )

@@ -327,3 +327,50 @@ Gazebo is installed from the ROS apt repository, where
 `ros-jazzy-gz-sim-vendor` bundles gz-sim 8.11.0, which is Harmonic. The
 `packages.osrfoundation.org` repository is deliberately not added: it would
 put a second Gazebo source on the system and invite a version conflict.
+
+## D023 — groupnav is a client of the LightNav-0 server, not an in-process model
+
+`vla_tracking_groupnav` talks to the LightNav-0 WebSocket server
+(`lightnav:latest`, TASK=vln, BACKEND=vllm_local) instead of loading the model
+in `vla_inference_node`.
+
+The model needs vLLM and the LightNav-0 Python stack, which the
+`trackvla-ros2:jazzy-cu128` image does not have; merging the two stacks into
+one 33 GB image would make every change a CUDA rebuild (the D022 argument).
+The server is also exactly the code the GroupFPV closed-loop evaluation used,
+which is what lets the deployed loop be checked step by step against recorded
+evaluation episodes (`scripts/groupnav_replay.py`; 2026-11-30: all 5 replayed
+episodes stop at the recorded step, 153 of 166 steps give identical tokens).
+The server keeps the frame history per session, so `reset()` opens a fresh
+connection, as the evaluation client did. The cost is a localhost round trip
+of a few milliseconds per step.
+
+## D024 — Per-axis limiting for groupnav
+
+`trajectory_executor_node` gains `limit_mode: per_axis`, which clips v and w
+independently. GroupFPV closed-loop evaluation drives
+`v = clip(x / DT, v_max)`, `w = clip(yaw / DT, w_max)`; the shape-preserving
+default of D019 would execute a different arc whenever one axis saturates, so
+the deployed robot would not reproduce the evaluated behaviour. The default
+stays `preserve_shape`, so OmTrackVLA is unchanged.
+
+## D025 — A stop prediction ends the goal by default, switchable
+
+`Prediction.stop` marks the model's stop action; the backend returns it as a
+valid all-zero trajectory so the executor commands zero. What happens next is
+the node's `stop_behavior`: `finish` (default) succeeds the goal, matching the
+evaluation, which ends an episode at the first policy stop; `continue` keeps
+inferring at zero speed until cancelled, for testing whether the model resumes
+when the scene changes.
+
+## D026 — Large frames need a Fast DDS shared-memory profile
+
+Measured 2026-11-30 in `trackvla-ros2-dev`: with the default Fast DDS
+configuration a best-effort subscriber in another process received 0 of 10
+640x480 rgb8 frames (921 KB) and 10 of 10 at 320x240; a reliable subscriber
+received all. The default shared-memory segment is 512 KB, so larger samples
+go through fragmented UDP, and best effort drops them. OmTrackVLA had not
+shown this because the simulator camera was small. `docker/fastdds_large_frames.xml`
+(32 MB segment) fixed it for both QoS settings; `scripts/run_groupnav.sh` sets
+it, and every process on the camera topic, the camera driver included, needs
+`FASTRTPS_DEFAULT_PROFILES_FILE` pointing at it.

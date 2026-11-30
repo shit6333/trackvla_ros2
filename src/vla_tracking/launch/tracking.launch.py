@@ -5,6 +5,9 @@ Typical invocations::
 
     ros2 launch vla_tracking tracking.launch.py
     ros2 launch vla_tracking tracking.launch.py backend:=omtrackvla
+    ros2 launch vla_tracking tracking.launch.py backend:=groupnav \
+        params_file:=$(ros2 pkg prefix vla_tracking)/share/vla_tracking/config/groupnav.yaml \
+        enable_viz:=true
     ros2 launch vla_tracking tracking.launch.py enable_velocity_smoother:=true
 """
 
@@ -51,6 +54,8 @@ def _setup(context, *args, **kwargs):
     use_sim_time = _as_bool(
         LaunchConfiguration('use_sim_time').perform(context)
     )
+    enable_viz = _as_bool(LaunchConfiguration('enable_viz').perform(context))
+    video_path = LaunchConfiguration('video_path').perform(context)
 
     plan = plan_cmd_vel_chain(enable_smoother, enable_monitor)
 
@@ -91,6 +96,22 @@ def _setup(context, *args, **kwargs):
             remappings=[('cmd_vel', plan.executor_output)],
         ),
     ]
+
+    if enable_viz:
+        viz_overrides = {'image_topic': image_topic,
+                         'use_sim_time': use_sim_time}
+        if video_path:
+            viz_overrides['video_path'] = video_path
+        actions.append(
+            Node(
+                package=PACKAGE,
+                executable='vla_viz_node',
+                name='vla_viz_node',
+                output='screen',
+                emulate_tty=True,
+                parameters=[params_file, viz_overrides],
+            )
+        )
 
     lifecycle_nodes = []
     for stage in plan.stages:
@@ -194,6 +215,19 @@ def generate_launch_description() -> LaunchDescription:
                 'real sensor on the configured source topic; with no data it '
                 'holds the base stopped.'
             ),
+        ),
+        DeclareLaunchArgument(
+            'enable_viz',
+            default_value='false',
+            description=(
+                'Start vla_viz_node: /vla/debug_image (frame + trajectory + '
+                'CoT points) and /vla/path.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'video_path',
+            default_value='',
+            description='With enable_viz, also write the debug frames here.',
         ),
         OpaqueFunction(function=_setup),
     ])

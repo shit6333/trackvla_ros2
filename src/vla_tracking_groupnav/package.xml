@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>vla_tracking_groupnav</name>
+  <version>0.1.0</version>
+  <description>
+    groupnav (LightNav-0 fine-tune, FPV group joining) adapter for
+    vla_tracking. A WebSocket client for the LightNav-0 server; the model
+    itself runs in the lightnav:latest container. Generic packages must not
+    depend on this one.
+  </description>
+  <maintainer email="shit6333@users.noreply.github.com">y_ricky</maintainer>
+  <license>Apache-2.0</license>
+
+  <depend>vla_tracking</depend>
+  <depend>vla_tracking_interfaces</depend>
+  <exec_depend>python3-pil</exec_depend>
+
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

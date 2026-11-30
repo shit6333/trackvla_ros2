@@ -30,6 +30,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
 from vla_tracking.trajectory_conversion import (
+    clip_segment,
     limit_segment,
     limiting_factor,
     scale_segment,
@@ -47,6 +48,14 @@ LATERAL_PRESERVE = 'preserve'
 LATERAL_DROP = 'drop'
 
 LATERAL_POLICIES = (LATERAL_PRESERVE, LATERAL_DROP)
+
+#: Scale the whole command by one factor, keeping the turning radius (D019).
+LIMIT_PRESERVE_SHAPE = 'preserve_shape'
+
+#: Clip each axis on its own, as GroupFPV closed-loop evaluation does.
+LIMIT_PER_AXIS = 'per_axis'
+
+LIMIT_MODES = (LIMIT_PRESERVE_SHAPE, LIMIT_PER_AXIS)
 
 
 class _Plan:
@@ -111,6 +120,7 @@ class TrajectoryExecutorNode(Node):
         self.declare_parameter('require_valid', True)
         self.declare_parameter('max_trajectory_age', 0.5)
         self.declare_parameter('lateral_policy', LATERAL_PRESERVE)
+        self.declare_parameter('limit_mode', LIMIT_PRESERVE_SHAPE)
 
         self._waypoints_to_execute = int(
             self.get_parameter('waypoints_to_execute').value
@@ -128,6 +138,13 @@ class TrajectoryExecutorNode(Node):
             raise ValueError(
                 f'lateral_policy must be one of {LATERAL_POLICIES}, got '
                 f'{self._lateral_policy!r}'
+            )
+
+        self._limit_mode = str(self.get_parameter('limit_mode').value)
+        if self._limit_mode not in LIMIT_MODES:
+            raise ValueError(
+                f'limit_mode must be one of {LIMIT_MODES}, got '
+                f'{self._limit_mode!r}'
             )
 
         self._trajectory_timeout = float(
@@ -169,7 +186,8 @@ class TrajectoryExecutorNode(Node):
             f'prediction, scale {self._linear_scale:.2f} m/s per unit / '
             f'{self._angular_scale:.2f} rad/s per unit, limits '
             f'{self._max_linear:.2f} m/s / {self._max_angular:.2f} rad/s, '
-            f'lateral policy {self._lateral_policy!r}'
+            f'lateral policy {self._lateral_policy!r}, '
+            f'limit mode {self._limit_mode!r}'
         )
 
     # -- input --------------------------------------------------------------
@@ -240,10 +258,15 @@ class TrajectoryExecutorNode(Node):
         factor = limiting_factor(
             scaled, self._max_linear, self._max_lateral, self._max_angular
         )
-        limited = limit_segment(
-            scaled, self._max_linear, self._max_lateral, self._max_angular
-        )
-        if factor < 1.0:
+        if self._limit_mode == LIMIT_PER_AXIS:
+            limited = clip_segment(
+                scaled, self._max_linear, self._max_lateral, self._max_angular
+            )
+        else:
+            limited = limit_segment(
+                scaled, self._max_linear, self._max_lateral, self._max_angular
+            )
+        if factor < 1.0 and self._limit_mode == LIMIT_PRESERVE_SHAPE:
             self.get_logger().warn(
                 f'scaled the command to {factor:.2f} of what the model asked '
                 f'for; this base cannot deliver it',

@@ -18,6 +18,7 @@ experiments the measurements below call for.
 ```bash
 ros2 launch vla_tracking tracking.launch.py
 ros2 launch vla_tracking tracking.launch.py backend:=omtrackvla
+scripts/run_groupnav.sh enable_viz:=true     # groupnav, see docs/groupnav.md
 
 ros2 action send_goal /vla/track_target \
     vla_tracking_interfaces/action/TrackTarget \
@@ -81,6 +82,7 @@ they skip cleanly when either is absent.
 ## Documentation
 
 - [Building and running](docs/running.md) — container, launch, tests, rosbag
+- [groupnav backend](docs/groupnav.md) — FPV group joining (LightNav-0 server client), viz of trajectory + CoT points, replay check, 8 GB note
 - [Deploying on a robot](docs/deployment.md) — what a clone lacks, robot interfaces, per-robot parameters, other GPUs
 - [Interfaces](docs/interfaces.md) — topics, action, parameters
 - [Provenance](docs/provenance.md) — pinned upstream, checkpoint, measurements

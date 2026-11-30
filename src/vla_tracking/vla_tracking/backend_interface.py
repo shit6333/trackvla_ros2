@@ -8,7 +8,7 @@ a sourced ROS overlay.
 """
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import Any, Mapping, Optional, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -80,6 +80,14 @@ class Prediction:
         history. Such a prediction is published for visibility but never
         executed, so warming_up implies not valid.
     :param status: Human-readable detail, especially when valid is False.
+    :param stop: The model predicted that the task is done. A stopping
+        prediction should carry a valid all-zero trajectory, so that the
+        executor commands zero; what the node does next (end the goal or keep
+        inferring) is the node's stop_behavior, not the backend's choice.
+    :param cot: Optional intermediate reasoning for visualization, a mapping
+        with any of the keys frame_size ([w, h]), apos / opos (mappings with
+        state, px ([u, v] or None), clamped), raw_text and latency_ms.
+        Backends without chain-of-thought leave it None.
     """
 
     waypoints: np.ndarray
@@ -89,6 +97,8 @@ class Prediction:
     valid: bool
     warming_up: bool
     status: str
+    stop: bool = False
+    cot: Optional[Mapping[str, Any]] = None
 
     def __post_init__(self):
         """Enforce the invariants every consumer is allowed to rely on."""

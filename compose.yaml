@@ -36,6 +36,9 @@ services:
       # PYTHONPATH.
       OMTRACKVLA_SRC: /workspace/trackvla_ros2/third_party/OmTrackVLA
       HF_MODEL_DIR: "${HF_MODEL_DIR}"
+      # Lets camera-sized frames reach best-effort subscribers across
+      # processes (D026). Takes effect when the container is (re)created.
+      FASTRTPS_DEFAULT_PROFILES_FILE: /workspace/trackvla_ros2/docker/fastdds_large_frames.xml
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
 

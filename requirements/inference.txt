@@ -35,3 +35,8 @@ numpy==1.26.4
 #        inference path imports no cv2 at all, and ROS image conversion is
 #        handled by the apt package ros-jazzy-cv-bridge, so installing a pip
 #        OpenCV here would only risk an ABI conflict with cv_bridge.
+
+# --- groupnav backend (vla_tracking_groupnav) ---------------------------------
+# WebSocket client for the LightNav-0 server (lightnav:latest). 13.1 is the
+# version used by groupnav/gs/eval_policy_gs.py; its sync client is >= 11.
+websockets==13.1

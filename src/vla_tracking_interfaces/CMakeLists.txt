@@ -12,6 +12,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Waypoint2D.msg"
   "msg/VlaTrajectory.msg"
   "msg/VlaStatus.msg"
+  "msg/CotPoint.msg"
+  "msg/VlaCoT.msg"
   "action/TrackTarget.action"
   DEPENDENCIES
     action_msgs

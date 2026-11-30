@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Fast DDS profile for camera-sized messages between processes.
+
+  With the default profile, a best-effort subscriber (sensor-data QoS, which
+  vla_inference_node and most camera drivers use) in another process receives
+  no 640x480 rgb8 frame at all (921 KB), while 320x240 (230 KB) arrives:
+  measured 2026-11-30 in trackvla-ros2-dev, 10/10 vs 0/10. Such a message is
+  larger than the default 512 KB shared-memory segment, falls back to
+  fragmented UDP, and best effort drops the incomplete samples. A larger
+  shared-memory segment keeps it in shared memory.
+
+  Use: FASTRTPS_DEFAULT_PROFILES_FILE=<this file> for every ROS process.
+-->
+<profiles xmlns="http://www.eprosima.com">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>shm_large</transport_id>
+      <type>SHM</type>
+      <segment_size>33554432</segment_size>
+      <maxMessageSize>16777216</maxMessageSize>
+    </transport_descriptor>
+    <transport_descriptor>
+      <transport_id>udp</transport_id>
+      <type>UDPv4</type>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="large_frames" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>shm_large</transport_id>
+        <transport_id>udp</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>

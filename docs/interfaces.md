@@ -59,6 +59,32 @@ Task state constants: `IDLE=0`, `WARMING_UP=1`, `TRACKING=2`, `ERROR=3`,
 | `predictions_published` | uint32 | count for the current task |
 | `error_message` | string | populated only in `ERROR` |
 
+### `vla_tracking_interfaces/msg/VlaCoT` (on `/vla/cot`)
+
+Intermediate reasoning of a chain-of-thought backend (groupnav PointCoT),
+published just before the trajectory of the same step and stamped with the
+same observation stamp. Backends without CoT publish nothing here.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `header.stamp` | Time | observation time, equal to the paired `VlaTrajectory` |
+| `frame_width`, `frame_height` | uint32 | pixel frame the points refer to: the image sent to the model (may differ from the camera frame) |
+| `apos` | CotPoint | action target: where the model intends to go |
+| `opos` | CotPoint | the person / object the model attends to |
+| `raw_text` | string | raw output tokens of the step |
+| `stop` | bool | the model predicted its stop action |
+| `latency_ms` | float32 | server-side latency, 0 when unknown |
+
+`CotPoint`: `state` (`none`, `point`, `not_visible`, `rot_left`, `rot_right`,
+`stop`), `has_pixel`, `u`, `v`, `clamped` (on the frame edge or beyond it).
+
+### Debug outputs of `vla_viz_node` (launch with `enable_viz:=true`)
+
+| Topic | Type | Meaning |
+| --- | --- | --- |
+| `/vla/debug_image` | `sensor_msgs/Image` bgr8 | the frame the model saw + trajectory projected on the floor + top-down inset (3 m) + apos (green) / opos (magenta) + raw tokens and command |
+| `/vla/path` | `nav_msgs/Path` | the trajectory in metres in `base_link`, for RViz |
+
 ## Action
 
 ### `/vla/track_target` — `vla_tracking_interfaces/action/TrackTarget`
@@ -96,6 +122,9 @@ ros2 action send_goal /vla/track_target \
 | `source_path` | `''` | falls back to `OMTRACKVLA_SRC` |
 | `require_cuda` | `true` | refuse to run inference on the CPU |
 | `history_length` | `0` | 0 takes the value the checkpoint records |
+| `server_url` | `''` | groupnav: LightNav server; falls back to `GROUPNAV_SERVER_URL`, then `ws://127.0.0.1:8053` |
+| `send_width`, `send_height` | `0` | groupnav: resize frames before sending; 0 sends the camera frame |
+| `stop_behavior` | `finish` | `finish`: a stop prediction ends the goal as succeeded; `continue`: command zero and keep inferring until cancelled |
 
 ### `trajectory_executor_node`
 
@@ -111,6 +140,7 @@ ros2 action send_goal /vla/track_target \
 | `require_valid` | `true` | refuse trajectories the backend marked invalid |
 | `max_trajectory_age` | `0.5` | seconds; 0 disables, needs a synchronised camera clock |
 | `lateral_policy` | `preserve` | `preserve` or `drop` |
+| `limit_mode` | `preserve_shape` | `preserve_shape` scales the whole command by one factor (D019); `per_axis` clips v and w separately, as GroupFPV closed-loop evaluation does (D024) |
 
 > The three `max_*_velocity` parameters are the robot's full speed per axis
 > and are the conversion factors, not a ceiling: a prediction of `0.49`
@@ -131,6 +161,8 @@ ros2 action send_goal /vla/track_target \
 | `image_topic` | `/camera/image_raw` | overrides the parameter file |
 | `enable_velocity_smoother` | `false` | insert the Nav2 smoother |
 | `enable_collision_monitor` | `false` | insert the Nav2 collision monitor |
+| `enable_viz` | `false` | start `vla_viz_node` (`/vla/debug_image`, `/vla/path`) |
+| `video_path` | `''` | with `enable_viz`, also write the debug frames to this mp4 |
 
 The last enabled stage publishes `/cmd_vel`; with both disabled the executor
 publishes it directly. Exactly one publisher owns the topic in every

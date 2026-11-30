@@ -173,3 +173,29 @@ def test_limiting_maps_non_finite_values_to_a_stop():
         assert limited.linear_x == 0.0
         assert limited.linear_y == 0.0
         assert limited.angular_z == 0.0
+
+
+def test_clip_segment_clips_each_axis_independently():
+    """Check per-axis clipping, the GroupFPV closed-loop rule."""
+    from vla_tracking.trajectory_conversion import clip_segment
+
+    segment = VelocitySegment(
+        linear_x=1.6, linear_y=-0.2, angular_z=-3.0, duration=0.25
+    )
+    clipped = clip_segment(segment, 1.0, 1.0, 1.5)
+    assert clipped.linear_x == 1.0
+    assert clipped.linear_y == -0.2
+    assert clipped.angular_z == -1.5
+    assert clipped.duration == 0.25
+
+
+def test_clip_segment_zeroes_non_finite_axes():
+    """Check a NaN axis cannot reach the wheels."""
+    from vla_tracking.trajectory_conversion import clip_segment
+
+    segment = VelocitySegment(
+        linear_x=float('nan'), linear_y=0.0, angular_z=0.3, duration=0.25
+    )
+    clipped = clip_segment(segment, 1.0, 1.0, 1.5)
+    assert clipped.linear_x == 0.0
+    assert clipped.angular_z == 0.3

@@ -30,12 +30,22 @@ from vla_tracking.image_buffer import LatestFrame
 
 from vla_tracking_interfaces.action import TrackTarget
 from vla_tracking_interfaces.msg import (
+    CotPoint,
+    VlaCoT,
     VlaStatus,
     VlaTrajectory,
     Waypoint2D,
 )
 
 NANOSECONDS_PER_SECOND = 1_000_000_000
+
+#: On a stop prediction, end the goal as succeeded.
+STOP_FINISH = 'finish'
+
+#: On a stop prediction, command zero and keep inferring until cancelled.
+STOP_CONTINUE = 'continue'
+
+STOP_BEHAVIORS = (STOP_FINISH, STOP_CONTINUE)
 
 
 class VlaInferenceNode(Node):
@@ -57,6 +67,19 @@ class VlaInferenceNode(Node):
         self.declare_parameter('source_path', '')
         self.declare_parameter('require_cuda', True)
         self.declare_parameter('history_length', 0)
+        # Used by backends that talk to a model server (groupnav). Empty or
+        # zero keeps the backend's own default or environment variable.
+        self.declare_parameter('server_url', '')
+        self.declare_parameter('send_width', 0)
+        self.declare_parameter('send_height', 0)
+        # What a prediction with stop=True does to the goal; see STOP_*.
+        self.declare_parameter('stop_behavior', STOP_FINISH)
+        self._stop_behavior = self._string_parameter('stop_behavior')
+        if self._stop_behavior not in STOP_BEHAVIORS:
+            raise ValueError(
+                f'stop_behavior must be one of {STOP_BEHAVIORS}, got '
+                f'{self._stop_behavior!r}'
+            )
 
         self._base_frame = self._string_parameter('base_frame')
         self._inference_period = 1.0 / max(
@@ -92,6 +115,7 @@ class VlaInferenceNode(Node):
         self._status_publisher = self.create_publisher(
             VlaStatus, 'vla/status', 10
         )
+        self._cot_publisher = self.create_publisher(VlaCoT, 'vla/cot', 10)
         self._image_subscription = self.create_subscription(
             Image,
             self._string_parameter('image_topic'),
@@ -147,6 +171,14 @@ class VlaInferenceNode(Node):
         history_length = int(self.get_parameter('history_length').value)
         if history_length > 0:
             config['history_length'] = history_length
+        if self._string_parameter('server_url'):
+            config['server_url'] = self._string_parameter('server_url')
+        send_size = (
+            int(self.get_parameter('send_width').value),
+            int(self.get_parameter('send_height').value),
+        )
+        if send_size[0] > 0 and send_size[1] > 0:
+            config['send_size'] = send_size
 
         try:
             self._backend = load_backend(self._backend_name)
@@ -335,6 +367,13 @@ class VlaInferenceNode(Node):
                 goal_handle.publish_feedback(
                     TrackTarget.Feedback(status=self._status_message())
                 )
+                if prediction.stop and self._stop_behavior == STOP_FINISH:
+                    return self._finish(
+                        goal_handle,
+                        outcome='succeed',
+                        message='model predicted stop',
+                        published=published,
+                    )
 
         return self._finish(
             goal_handle,
@@ -404,6 +443,9 @@ class VlaInferenceNode(Node):
             if self._active_goal is not goal_handle:
                 return False
 
+        if prediction.cot is not None:
+            self._publish_cot(prediction)
+
         message = VlaTrajectory()
         message.header.stamp.sec = int(
             prediction.stamp_ns // NANOSECONDS_PER_SECOND
@@ -431,6 +473,28 @@ class VlaInferenceNode(Node):
             self._last_inference_duration = duration
             self._last_observation_stamp_ns = prediction.stamp_ns
         return True
+
+    def _publish_cot(self, prediction) -> None:
+        """Publish a backend's chain-of-thought, stamped like its trajectory."""
+        cot = prediction.cot
+        message = VlaCoT()
+        message.header.stamp.sec = int(
+            prediction.stamp_ns // NANOSECONDS_PER_SECOND
+        )
+        message.header.stamp.nanosec = int(
+            prediction.stamp_ns % NANOSECONDS_PER_SECOND
+        )
+        message.header.frame_id = prediction.frame_id
+        message.backend_name = self._backend.name
+        frame_size = cot.get('frame_size') or (0, 0)
+        message.frame_width = int(frame_size[0])
+        message.frame_height = int(frame_size[1])
+        message.apos = _cot_point(cot.get('apos'))
+        message.opos = _cot_point(cot.get('opos'))
+        message.raw_text = str(cot.get('raw_text') or '')
+        message.stop = bool(prediction.stop)
+        message.latency_ms = float(cot.get('latency_ms') or 0.0)
+        self._cot_publisher.publish(message)
 
     def _status_message(self) -> VlaStatus:
         """Snapshot the current state as a status message."""
@@ -471,6 +535,22 @@ class VlaInferenceNode(Node):
                 )
             self._backend = None
         return super().destroy_node()
+
+
+def _cot_point(channel) -> CotPoint:
+    """Convert one pointing channel ({state, px, clamped}) to a message."""
+    point = CotPoint()
+    if not channel:
+        point.state = 'none'
+        return point
+    point.state = str(channel.get('state') or 'none')
+    pixel = channel.get('px')
+    if pixel is not None:
+        point.has_pixel = True
+        point.u = float(pixel[0])
+        point.v = float(pixel[1])
+    point.clamped = bool(channel.get('clamped'))
+    return point
 
 
 def main(args: Optional[list] = None) -> None:
