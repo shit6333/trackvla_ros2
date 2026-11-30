@@ -58,6 +58,50 @@ steps differ by about one apos/opos grid cell or a fine action-code token
 q90 JPEGs. Two runs gave identical numbers. Server latency median 157 ms /
 p95 199 ms with the GPU shared with training (89–98 % utilisation).
 
+## Does the ROS package change the model's output? No (2026-11-30)
+
+Same frames into both paths, outputs compared step by step:
+
+| check | frames | result |
+| --- | --- | --- |
+| GroupFPV join replay (`groupnav_replay.py`) | 25 recorded test episodes, 700 steps | stop at the recorded step 25/25; raw tokens equal 636/700 (90.9 %); first waypoint mean diff 1–2 mm |
+| Isaac tracking replay (`groupnav_replay.py --continue`) | 9 recorded direct-run episodes, 1080 steps | raw tokens equal 994/1080 (92.0 %), stop flag 1073/1080, first waypoint mean diff ≈ 1 mm |
+| attribution (`groupnav_reencode_check.py`): same frames re-encoded at q90, no ROS | the same 1080 steps | equal to the ROS replay **1080/1080 (100 %)**, to the direct run 994/1080 |
+| executor | 1080 closed-loop steps | `/cmd_vel` = clip(x/DT, 1.0), clip(yaw/DT, 1.5) on every step that had a fresh trajectory; the rest were the 0.6 s timeout stopping the base while Isaac rendered |
+
+So the replay differences (≈ 8 %) come only from compressing an already
+compressed recorded JPEG a second time. On a robot the camera frame is raw
+and the backend compresses it once, as the evaluation did.
+
+## Closed loop in Isaac (tracking)
+
+`scripts/groupnav_ws_bridge.py` serves the LightNav protocol to GroupFPV
+`isaac/eval_policy.py`, so Isaac → ROS package → model → ROS → Isaac runs in
+lockstep (`scripts/groupnav_isaac_track.sh`, scored by
+`scripts/groupnav_track_score.py` with the EVT rules of
+`groupnav/isaac_track/make_track.py`; the scorer reproduces the expert QC 9/9).
+Tracking runs with `stop_behavior: continue` (set per goal, e.g.
+`--stop-behavior continue` on the bridge).
+
+9 `groupfpv_track_v1` episodes (3 DT / 3 STT / 3 AT; Isaac tracking was not in
+this checkpoint's training data), PointCoT mix_v3 s16000:
+
+| run | SR | TR | CR | Lost |
+| --- | --- | --- | --- | --- |
+| ROS (bridge) | 1/9 | 70.8 % | 2/9 | 6/9 |
+| direct to the server, run 1 | 4/9 | 77.4 % | 1/9 | 3/9 |
+| direct to the server, run 2 | 1/9 | 73.7 % | 4/9 | 2/9 |
+
+Isaac rendering is not deterministic across runs (frame 0 differs by a mean
+of ~1 grey level, up to 11 in a scene compiling shaders), the action tokens
+react to it, and closed-loop rollouts diverge from step 0–5. The two direct
+runs alone span 1/9–4/9, so these closed-loop numbers cannot compare paths;
+the replay checks above do. Failure modes seen in the videos (all 9 watched):
+target lost behind walls / partitions, target turning back toward the robot
+(the replayed people do not avoid this robot, so some collisions are replay
+artefacts), AT clones taking over, and repeated stop tokens when a person is
+close in front (a join-training prior).
+
 ## Not the same as the evaluation
 
 - **Camera.** Training cameras vary per episode (hfov ~90–128°, height

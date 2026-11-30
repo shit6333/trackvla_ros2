@@ -73,13 +73,10 @@ class VlaInferenceNode(Node):
         self.declare_parameter('send_width', 0)
         self.declare_parameter('send_height', 0)
         # What a prediction with stop=True does to the goal; see STOP_*.
+        # Read again at the start of every goal, so `ros2 param set` switches
+        # it between tasks without restarting the node.
         self.declare_parameter('stop_behavior', STOP_FINISH)
-        self._stop_behavior = self._string_parameter('stop_behavior')
-        if self._stop_behavior not in STOP_BEHAVIORS:
-            raise ValueError(
-                f'stop_behavior must be one of {STOP_BEHAVIORS}, got '
-                f'{self._stop_behavior!r}'
-            )
+        self._stop_behavior = self._read_stop_behavior()
 
         self._base_frame = self._string_parameter('base_frame')
         self._inference_period = 1.0 / max(
@@ -150,6 +147,15 @@ class VlaInferenceNode(Node):
         )
 
     # -- setup ------------------------------------------------------------
+
+    def _read_stop_behavior(self) -> str:
+        """Read and check stop_behavior."""
+        value = self._string_parameter('stop_behavior')
+        if value not in STOP_BEHAVIORS:
+            raise ValueError(
+                f'stop_behavior must be one of {STOP_BEHAVIORS}, got {value!r}'
+            )
+        return value
 
     def _string_parameter(self, name: str) -> str:
         """Read a string parameter."""
@@ -276,7 +282,14 @@ class VlaInferenceNode(Node):
         residue from this task, so the next goal starts clean.
         """
         instruction = goal_handle.request.instruction
-        self.get_logger().info(f'tracking task started: {instruction!r}')
+        try:
+            self._stop_behavior = self._read_stop_behavior()
+        except ValueError as exc:
+            return self._finish(goal_handle, outcome='abort', message=str(exc))
+        self.get_logger().info(
+            f'tracking task started: {instruction!r} '
+            f'(stop_behavior {self._stop_behavior})'
+        )
 
         if not self._backend_ready:
             return self._finish(

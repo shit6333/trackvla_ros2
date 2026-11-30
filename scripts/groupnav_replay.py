@@ -86,7 +86,7 @@ class Replay(Node):
                 return True
         return False
 
-    def run_episode(self, ep_dir, video_dir, want_debug):
+    def run_episode(self, ep_dir, video_dir, want_debug, keep_going=False):
         meta = json.load(open(f'{ep_dir}/meta.json'))
         steps = [json.loads(line) for line in open(f'{ep_dir}/steps.jsonl')]
         frames = sorted(glob.glob(f'{ep_dir}/rgb/*.jpg'))
@@ -159,7 +159,7 @@ class Replay(Node):
                         writer = cv2.VideoWriter(f'{video_dir}/{name}.mp4',
                                                  cv2.VideoWriter_fourcc(*'mp4v'), 4.0, (w, h))
                     writer.write(img)
-            if rows[-1]['stop']:
+            if rows[-1]['stop'] and not keep_going:
                 break
         if writer is not None:
             writer.release()
@@ -194,6 +194,9 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--video-dir')
     ap.add_argument('--image-topic', default='/camera/image_raw')
+    ap.add_argument('--continue', dest='keep_going', action='store_true',
+                    help='do not end at a stop prediction (tracking runs with --no-stop); '
+                         'the node must run with stop_behavior continue')
     a = ap.parse_args()
     if a.video_dir:
         os.makedirs(a.video_dir, exist_ok=True)
@@ -202,7 +205,7 @@ def main():
     node.spin_for(1.0)
     results = []
     for ep in a.episodes:
-        r = node.run_episode(ep, a.video_dir, bool(a.video_dir))
+        r = node.run_episode(ep, a.video_dir, bool(a.video_dir), a.keep_going)
         results.append(r)
         print(json.dumps(summarize(r)), flush=True)
         node.spin_for(1.0)
