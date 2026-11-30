@@ -114,6 +114,69 @@ close in front (a join-training prior).
 - **Speeds.** `max_*_velocity` 1.0 / 1.5 are the evaluation clip values, not
   the robot's; set them from the real base.
 
+## Deploying on a robot
+
+Not yet run on hardware. Follow [deployment.md](deployment.md) for the generic parts:
+- install and the image;
+- what the robot must provide: an RGB camera with `header.stamp`, and a base on `/cmd_vel`;
+- safety: a hardware e-stop, and `twist_mux` with a joystick above the pipeline.
+
+The groupnav-specific steps are below.
+
+**1. Where the model runs.** Pick one layout:
+
+| layout | GPU needed | what crosses the network |
+| --- | --- | --- |
+| server on the robot | about 10 GB in bf16, so an 8 GB card needs int8 (next section) | nothing |
+| server on a workstation, ROS on the robot | none on the robot; the ROS side needs no CUDA | one JPEG per step at 4 Hz, a few tens of kB, over WebSocket; ROS/DDS stays on the robot |
+
+- **Workstation layout:**
+  - start the server with `BIND=<workstation LAN IP> scripts/groupnav_serve.sh`;
+  - on the robot, set `server_url: ws://<that IP>:8053`;
+  - use a trusted network only, because the protocol has no authentication;
+  - the round trip adds to the step time, so measure it (`/vla/status` `last_inference_duration`).
+
+**2. Parameter file.** Copy `config/groupnav.yaml` to `groupnav_<robot>.yaml` and change only these:
+
+| parameter | set it to |
+| --- | --- |
+| `image_topic` (all three nodes) | the camera topic |
+| `server_url` | the server, if not `ws://127.0.0.1:8053` |
+| `send_width` / `send_height` | 640 / 480 as in GroupFPV; with a non-4:3 camera, see the camera note below |
+| `max_linear_velocity` / `max_angular_velocity` | start at 0.3 m/s / 1.0 rad/s, then the base's real limits (eval used 1.0 / 1.5) |
+| `lateral_policy` | `drop` for a differential-drive base (default) |
+| `stop_behavior` | `finish` for join (default); `continue` for tracking-style use |
+| `hfov_deg`, `camera_height`, `camera_pitch_deg` (viz), or `camera_info_topic` | the robot camera, only for the debug overlay |
+
+Leave `linear_scale` / `angular_scale` (1.0 / 1.5), `limit_mode: per_axis`,
+`inference_rate: 4.0` and `waypoints_to_execute: 1` as they are. They
+reproduce the evaluated loop.
+
+**3. Camera.**
+- The model's join behaviour was trained on a randomized GroupFPV camera: hfov 90–130° (median 110), height 0.8–1.5 m (median 1.18), pitch 0–9° up, 640×480. Mount the robot camera inside that range.
+- The tracking data used a fixed 384², 90°, 0.86 m camera. See `ProjectDocs/proposals/camera_gap_groupfpv_vs_evt_20261130.md`.
+- Frames are resized to 448×256 without keeping the aspect ratio, so a 16:9 camera arrives with a different stretch than training. Prefer 4:3.
+- Set `FASTRTPS_DEFAULT_PROFILES_FILE=docker/fastdds_large_frames.xml` for the camera driver too (D026).
+
+**4. Launch** (inside the container):
+
+```bash
+PARAMS_FILE=/workspace/trackvla_ros2/src/vla_tracking/config/groupnav_<robot>.yaml \
+GROUPNAV_SERVER_URL=ws://<server>:8053 \
+scripts/run_groupnav.sh enable_viz:=true enable_velocity_smoother:=true
+ros2 action send_goal /vla/track_target vla_tracking_interfaces/action/TrackTarget \
+    "{instruction: 'Join the group with a woman in a red dress and face her.'}" --feedback
+```
+
+Watch `/vla/debug_image` in Foxglove (`scripts/run_foxglove.sh`). With
+`stop_behavior: finish`, the goal ends as succeeded when the model stops.
+
+**5. Bring-up order** (as in deployment.md):
+1. wheels up, `backend:=fake`;
+2. wheels up, `backend:=groupnav`, and check that `/cmd_vel` and the overlay make sense;
+3. on the floor at 0.3 m/s with one group in view;
+4. raise the limits.
+
 ## 8 GB robot GPU
 
 The bf16 PointCoT checkpoint does not fit: vLLM reports **8.82 GiB for the
