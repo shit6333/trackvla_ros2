@@ -177,15 +177,42 @@ Watch `/vla/debug_image` in Foxglove (`scripts/run_foxglove.sh`). With
 3. on the floor at 0.3 m/s with one group in view;
 4. raise the limits.
 
-## 8 GB robot GPU
+## 8 GB robot GPU (int8, 2026-11-30)
 
-The bf16 PointCoT checkpoint does not fit: vLLM reports **8.82 GiB for the
-weights alone** at load. The original LightNav-0 runs on 8 GB with int8
-weight-only quantization (LLM + ViT), reduced history and eager mode
-(LightNav-0 `deploy/robot_8gb.env`, 7168 MiB peak, EVT DT SR 84 vs 85 bf16).
-The same recipe would have to be applied to the groupnav checkpoint and
-re-validated on GroupFPV; no int8 groupnav checkpoint exists yet.
-`scripts/groupnav_serve.sh` accepts `ENV_FILE` / `SRC_MOUNT` for that config.
+- **bf16 does not fit.** vLLM reports 8.82 GiB for the weights alone.
+- **int8 checkpoint:** `/mnt/ext_usb_hdd/y_ricky/groupnav_ros/ckpt/pointcot_mix_v3_s16000_w8a16_vit` (4.6 GB).
+  - Made with LightNav-0's robot recipe: `refertrack_storage/logs/vram/quantize_lightnav_w8a16.py SRC DST --include-visual`.
+  - That is weight-only int8 for all 356 Linear layers of the LLM and the ViT; the worst per-layer relative error is 0.026.
+  - `eval_config.json` is unchanged, so the full 64-frame history is kept. LightNav-0's own robot config shortens it; we did not.
+- **Server config:** `docker/groupnav_robot_8gb.env`, which needs the local LightNav-0 `src` patch:
+
+```bash
+ENV_FILE=docker/groupnav_robot_8gb.env SRC_MOUNT=<LightNav-0>/src \
+  scripts/groupnav_serve.sh /path/to/pointcot_mix_v3_s16000_w8a16_vit
+```
+
+**Measured on the workstation** (process VRAM by nvidia-smi every 0.5 s, 9 Isaac tracking episodes of 120 steps each, so the history window fills):
+
+| config | startup | peak |
+| --- | --- | --- |
+| int8 + eager + KV 0.37 GiB (max_model_len 2560) | 6558 MiB | 7956 MiB |
+| + ViT cache on CPU (`VLN_VIT_CACHE_CPU=1`) | 6558 MiB | 7956 MiB, so this is not the cause |
+| **+ `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (chosen)** | 6508 MiB | **6748 MiB** |
+
+The last two options leave the output byte-identical: 1080/1080 and 1780/1780 steps.
+
+**int8 vs bf16 on identical inputs** (`scripts/groupnav_reencode_check.py --url <int8 server>`; frames re-encoded on both sides):
+
+| set | tokens equal | stop flag equal | first stop at the same step | first-waypoint diff (mean) |
+| --- | --- | --- | --- | --- |
+| GroupFPV join, 25 test episodes, 700 steps | 600 (85.7 %) | 699 (99.9 %) | 24/25 | 3 mm, 0.003 rad |
+| Isaac tracking, 9 episodes, 1080 steps | 940 (87.0 %) | 1073 (99.4 %) | 6/9 (the others differ by 1–2 steps) | 2 mm, 0.003 rad |
+
+- **The one join miss:** in `e1_test_os_0080_020`, bf16 stops at the last recorded step and int8 does not. Open-loop replay cannot show the next step.
+- **Server latency:** median 133–163 ms on the shared workstation GPU, about the same as bf16.
+- **Not measured yet:**
+  - latency and VRAM on the robot's own GPU;
+  - closed-loop GroupFPV join with int8.
 
 ## Later checkpoints
 
