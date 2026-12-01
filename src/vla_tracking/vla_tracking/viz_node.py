@@ -6,7 +6,8 @@ them by observation stamp (the trajectory and the CoT of one step carry the
 stamp of the frame they were computed from), and publishes
 
 * /vla/debug_image (sensor_msgs/Image, bgr8): the frame the model saw, with
-  the trajectory projected onto the floor, the action-target point (apos) and
+  the trajectory drawn on it (trajectory_overlay: anchored at the bottom
+  edge by default, or the true floor projection), the action-target point (apos) and
   the attended-object point (opos), the raw model tokens and the command;
 * /vla/path (nav_msgs/Path): the same trajectory in metres in base_link, for
   RViz.
@@ -96,6 +97,21 @@ def project_floor(points_xy, width, height, intrinsics, camera_height,
     return out
 
 
+def bottom_edge_distance(intrinsics, height, camera_height, pitch_deg):
+    """
+    Distance ahead of the camera where the floor meets the image bottom edge.
+
+    Returns None when the bottom edge never reaches the floor (camera pitched
+    up by more than half its vertical field of view).
+    """
+    fx, fy, cx, cy = intrinsics
+    below_axis = math.atan2(height - cy, fy)
+    depression = below_axis - math.radians(pitch_deg)
+    if depression <= 1e-3:
+        return None
+    return camera_height / math.tan(depression)
+
+
 def cumulative_metric(trajectory, scales):
     """Waypoints of a VlaTrajectory in metres / radians (cumulative poses)."""
     s = np.asarray(scales, dtype=np.float64)
@@ -123,6 +139,16 @@ class VlaVizNode(Node):
         self.declare_parameter('base_frame', 'base_link')
         self.declare_parameter('video_path', '')
         self.declare_parameter('video_fps', 4.0)
+        # anchored  - the path starts at the bottom centre of the frame: the
+        #             floor projection shifted forward so that the robot stands
+        #             where the floor meets the bottom edge. Always visible;
+        #             direction and curvature are right, distances are not
+        #             (everything is pushed out by that bottom-edge distance).
+        # projected - true floor projection; the near waypoints fall below the
+        #             frame unless the camera looks down.
+        self.declare_parameter('trajectory_overlay', 'anchored')
+        # The 3 m top-down view in the bottom-right corner.
+        self.declare_parameter('show_top_down_inset', False)
 
         p = self.get_parameter
         self._hfov = float(p('hfov_deg').value)
@@ -134,6 +160,8 @@ class VlaVizNode(Node):
             float(p('lateral_scale').value),
             float(p('angular_scale').value),
         )
+        self._overlay = str(p('trajectory_overlay').value)
+        self._inset = bool(p('show_top_down_inset').value)
         self._base_frame = str(p('base_frame').value)
         self._video_path = str(p('video_path').value)
         self._video_fps = float(p('video_fps').value)
@@ -192,6 +220,8 @@ class VlaVizNode(Node):
         self._cam_h = float(p('camera_height').value)
         self._pitch = float(p('camera_pitch_deg').value)
         self._offset = float(p('camera_forward_offset').value)
+        self._overlay = str(p('trajectory_overlay').value)
+        self._inset = bool(p('show_top_down_inset').value)
 
     def _on_trajectory(self, trajectory: VlaTrajectory) -> None:
         """Render the step this trajectory came from."""
@@ -235,25 +265,23 @@ class VlaVizNode(Node):
         scale = max(w / 640.0, 0.5)
         thick = max(1, int(round(2 * scale)))
 
+        notes = []
         if len(metric) >= 2:
+            intrinsics = self._intrinsics(w, h)
+            offset = self._offset
+            if self._overlay != 'projected':
+                edge = bottom_edge_distance(intrinsics, h, self._cam_h,
+                                            self._pitch)
+                if edge is None:
+                    notes.append('path: camera looks above the floor; '
+                                 'check camera_pitch_deg')
+                else:
+                    offset -= edge
             pixels = project_floor(
-                metric[:, :2], w, h, self._intrinsics(w, h),
-                self._cam_h, self._pitch, self._offset,
+                metric[:, :2], w, h, intrinsics,
+                self._cam_h, self._pitch, offset,
             )
-            previous = None
-            for i, (u, v) in enumerate(pixels):
-                if not np.isfinite(u):
-                    previous = None
-                    continue
-                pt = (int(round(u)), int(round(v)))
-                if previous is not None:
-                    cv2.line(frame, previous, pt, TRAJ_COLOR, thick,
-                             cv2.LINE_AA)
-                radius = int(round((7 if i == 1 else 4) * scale))
-                color = FIRST_COLOR if i == 1 else TRAJ_COLOR
-                if i > 0:
-                    cv2.circle(frame, pt, radius, color, -1, cv2.LINE_AA)
-                previous = pt
+            self._path_on_frame(frame, pixels, scale)
 
         lines = []
         if self._instruction:
@@ -280,13 +308,38 @@ class VlaVizNode(Node):
             lines.append(f'v {v:+.2f} m/s  w {wz:+.2f} rad/s{latency}')
         if not trajectory.valid:
             lines.append(f'INVALID: {trajectory.status}')
-        self._text_panel(frame, lines, scale)
-        self._top_down_inset(frame, metric, scale)
+        self._text_panel(frame, lines + notes, scale)
+        if self._inset:
+            self._top_down_inset(frame, metric, scale)
 
         if trajectory.status == 'stop' or (cot is not None and cot.stop):
             cv2.putText(frame, 'STOP', (int(w - 110 * scale), int(h * 0.3)),
                         cv2.FONT_HERSHEY_SIMPLEX, 1.1 * scale, STOP_COLOR,
                         max(2, thick), cv2.LINE_AA)
+
+    @staticmethod
+    def _path_on_frame(frame, pixels, scale):
+        """
+        Draw the projected path onto the frame.
+
+        A dark outline under a bright line keeps it readable on any
+        background; the executed (first) waypoint is the larger yellow dot.
+        Off-frame parts are clipped by OpenCV.
+        """
+        line_w = max(2, int(round(4 * scale)))
+        points = [None if not np.isfinite(u) else (int(round(u)), int(round(v)))
+                  for u, v in pixels]
+        for color, width in (((0, 0, 0), line_w + 3), (TRAJ_COLOR, line_w)):
+            for a, b in zip(points[:-1], points[1:]):
+                if a is not None and b is not None:
+                    cv2.line(frame, a, b, color, width, cv2.LINE_AA)
+        for i, pt in enumerate(points):
+            if i == 0 or pt is None:
+                continue
+            radius = int(round((9 if i == 1 else 5) * scale))
+            color = FIRST_COLOR if i == 1 else TRAJ_COLOR
+            cv2.circle(frame, pt, radius + 2, (0, 0, 0), -1, cv2.LINE_AA)
+            cv2.circle(frame, pt, radius, color, -1, cv2.LINE_AA)
 
     @staticmethod
     def _marker(frame, pt, color, label, scale):

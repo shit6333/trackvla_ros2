@@ -86,5 +86,12 @@ vla_viz_node:
     lateral_scale: 1.0
     angular_scale: 1.5
     base_frame: base_link
+    # anchored (default): the path starts at the bottom centre of the frame,
+    # so it is always visible; direction and curvature are right, distances
+    # are pushed out. projected: true floor projection (near waypoints fall
+    # below a level camera's frame).
+    trajectory_overlay: anchored
+    # The 3 m top-down view in the bottom-right corner.
+    show_top_down_inset: false
     video_path: ''
     video_fps: 4.0
