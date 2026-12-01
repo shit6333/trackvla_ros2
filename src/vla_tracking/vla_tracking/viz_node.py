@@ -36,7 +36,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from vla_tracking_interfaces.msg import VlaCoT, VlaStatus, VlaTrajectory
 
@@ -149,6 +149,15 @@ class VlaVizNode(Node):
         self.declare_parameter('trajectory_overlay', 'anchored')
         # The 3 m top-down view in the bottom-right corner.
         self.declare_parameter('show_top_down_inset', False)
+        # Size of the published debug image. Both set: exactly that size,
+        # 640x480 by default, which is what the model is sent (send_width /
+        # send_height), so a 16:9 camera is shown squeezed the way the model
+        # sees it. Height 0 keeps the aspect ratio; width 0 keeps the camera
+        # resolution. A 1920x1080 bgr8 frame is 6 MB, which at 4 Hz backs up a
+        # Foxglove connection over Wi-Fi by tens of seconds.
+        self.declare_parameter('debug_image_width', 640)
+        self.declare_parameter('debug_image_height', 480)
+        self.declare_parameter('debug_jpeg_quality', 80)
 
         p = self.get_parameter
         self._hfov = float(p('hfov_deg').value)
@@ -162,6 +171,9 @@ class VlaVizNode(Node):
         )
         self._overlay = str(p('trajectory_overlay').value)
         self._inset = bool(p('show_top_down_inset').value)
+        self._out_width = int(p('debug_image_width').value)
+        self._out_height = int(p('debug_image_height').value)
+        self._jpeg_quality = int(p('debug_jpeg_quality').value)
         self._base_frame = str(p('base_frame').value)
         self._video_path = str(p('video_path').value)
         self._video_fps = float(p('video_fps').value)
@@ -189,6 +201,10 @@ class VlaVizNode(Node):
         )
         self._image_publisher = self.create_publisher(
             Image, 'vla/debug_image', 2
+        )
+        # The same frame as JPEG: what to view over a network (Foxglove).
+        self._compressed_publisher = self.create_publisher(
+            CompressedImage, 'vla/debug_image/compressed', 2
         )
         self._path_publisher = self.create_publisher(Path, 'vla/path', 2)
         self.get_logger().info(
@@ -244,30 +260,58 @@ class VlaVizNode(Node):
             self.get_logger().warn(f'cannot decode frame: {exc}',
                                    throttle_duration_sec=5.0)
             return
-        self._draw(frame, trajectory, metric, self._cots.get(stamp))
+        source_size = (frame.shape[1], frame.shape[0])
+        if self._out_width > 0:
+            height = self._out_height if self._out_height > 0 else int(
+                round(frame.shape[0] * self._out_width / frame.shape[1]))
+            if (self._out_width, height) != source_size:
+                frame = cv2.resize(frame, (self._out_width, height),
+                                   interpolation=cv2.INTER_AREA)
+        self._draw(frame, trajectory, metric, self._cots.get(stamp),
+                   source_size)
         out = self._bridge.cv2_to_imgmsg(frame, 'bgr8')
         out.header = image_msg.header
         self._image_publisher.publish(out)
+        ok, jpeg = cv2.imencode(
+            '.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, self._jpeg_quality]
+        )
+        if ok:
+            compressed = CompressedImage()
+            compressed.header = image_msg.header
+            compressed.format = 'jpeg'
+            compressed.data = jpeg.tobytes()
+            self._compressed_publisher.publish(compressed)
         self._write_video(frame)
 
     # -- drawing --------------------------------------------------------------
 
-    def _intrinsics(self, width, height):
-        info = self._camera_info
-        if info is not None and info.width == width and info.height == height:
-            k = info.k
-            return (k[0], k[4], k[2], k[5])
-        fx = (width / 2.0) / math.tan(math.radians(self._hfov) / 2.0)
-        return (fx, fx, width / 2.0, height / 2.0)
+    def _intrinsics(self, width, height, source_size=None):
+        """
+        Pinhole intrinsics for a frame of width x height pixels.
 
-    def _draw(self, frame, trajectory, metric, cot):
+        They are computed for the camera frame (source_size) and scaled per
+        axis to the drawn frame, which stays right when the debug image is
+        resized to a different aspect ratio.
+        """
+        src_w, src_h = source_size or (width, height)
+        info = self._camera_info
+        if info is not None and info.width == src_w and info.height == src_h:
+            k = info.k
+            fx, fy, cx, cy = k[0], k[4], k[2], k[5]
+        else:
+            fx = (src_w / 2.0) / math.tan(math.radians(self._hfov) / 2.0)
+            fy, cx, cy = fx, src_w / 2.0, src_h / 2.0
+        sx, sy = width / src_w, height / src_h
+        return (fx * sx, fy * sy, cx * sx, cy * sy)
+
+    def _draw(self, frame, trajectory, metric, cot, source_size=None):
         h, w = frame.shape[:2]
         scale = max(w / 640.0, 0.5)
         thick = max(1, int(round(2 * scale)))
 
         notes = []
         if len(metric) >= 2:
-            intrinsics = self._intrinsics(w, h)
+            intrinsics = self._intrinsics(w, h, source_size)
             offset = self._offset
             if self._overlay != 'projected':
                 edge = bottom_edge_distance(intrinsics, h, self._cam_h,

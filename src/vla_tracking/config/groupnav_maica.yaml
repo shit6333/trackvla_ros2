@@ -103,6 +103,13 @@ vla_viz_node:
     # below a level camera's frame).
     trajectory_overlay: anchored
     # The 3 m top-down view in the bottom-right corner.
-    show_top_down_inset: false
+    show_top_down_inset: true
+    # Published debug image size: 640x480 = what the model is sent (a 16:9
+    # camera is shown squeezed, as the model sees it); height 0 keeps the
+    # aspect ratio, width 0 the camera resolution. JPEG quality is for
+    # /vla/debug_image/compressed, the topic to view in Foxglove.
+    debug_image_width: 640
+    debug_image_height: 480
+    debug_jpeg_quality: 80
     video_path: ''
     video_fps: 4.0

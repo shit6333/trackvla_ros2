@@ -123,6 +123,10 @@ class VlaInferenceNode(Node):
 
         self._goal_lock = threading.Lock()
         self._active_goal = None
+        # Held around each backend call and around preempting a task, so a
+        # preempted task can never be mid-call when the next task resets the
+        # backend (a server backend shares one connection between tasks).
+        self._step_lock = threading.Lock()
         self._action_server = ActionServer(
             self,
             TrackTarget,
@@ -267,7 +271,8 @@ class VlaInferenceNode(Node):
             self._active_goal = goal_handle
         if previous is not None and previous.is_active:
             self.get_logger().info('preempting the active tracking task')
-            previous.abort()
+            with self._step_lock:
+                previous.abort()
         goal_handle.execute()
 
     def _on_cancel(self, goal_handle) -> CancelResponse:
@@ -352,15 +357,18 @@ class VlaInferenceNode(Node):
                 continue
 
             try:
-                started = time.perf_counter()
-                prediction = self._backend.infer(
-                    Observation(
-                        rgb=rgb,
-                        stamp_ns=stamp_ns,
-                        instruction=instruction,
+                with self._step_lock:
+                    if not goal_handle.is_active:
+                        continue
+                    started = time.perf_counter()
+                    prediction = self._backend.infer(
+                        Observation(
+                            rgb=rgb,
+                            stamp_ns=stamp_ns,
+                            instruction=instruction,
+                        )
                     )
-                )
-                duration = time.perf_counter() - started
+                    duration = time.perf_counter() - started
             except BackendError as exc:
                 return self._finish(
                     goal_handle,

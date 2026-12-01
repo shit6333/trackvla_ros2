@@ -230,7 +230,22 @@ test-751 number; with n = 107 a paired difference of about ±8 points is not rul
 - **Latency:** int8 server median 146 ms, p95 188 ms per step (workstation GPU).
 - Results: `groupnav/eval/results_v2/tv200sub107_int8_pointcot_mixv3_s16000.json`.
 
-**Not measured yet:** latency and VRAM on the robot's own GPU.
+**Long sessions: the ViT cache must live on the CPU** (2026-12-01). On the robot (maica,
+RTX 4070 laptop GPU, 7.59 GiB usable) the server ran out of memory after about 2 min of one
+continuous task. Cause: the checkpoint's SlowFast history makes LightNav keep up to 512 ViT
+tubelet embeddings on the GPU, and a session longer than the 30 s episodes measured above
+fills them. One 900-step session on the workstation, server process VRAM:
+
+| ViT cache | start | end of 900 steps | median latency |
+| --- | --- | --- | --- |
+| GPU, 512 entries (LightNav default here) | 6508 MiB | 8890 MiB, still rising | 145–217 ms |
+| GPU, 128 entries (`VLN_VIT_CACHE_ENTRIES=128`) | 6508 MiB | 7716 MiB, flat | 178–245 ms |
+| **CPU (`VLN_VIT_CACHE_CPU=1`, now in `groupnav_robot_8gb.env`)** | 6508 MiB | **6570 MiB, flat** | 180–234 ms |
+
+The cache only saves ViT work (a hit returns the same tensor as a fresh forward), so the
+outputs do not change. Probe: `cache/groupnav_int8/vram_long_20261201/` (not committed).
+
+**On the robot so far:** about 120 ms per step at 640×480 (maica, 2026-12-01).
 
 ### Shipping the int8 server to the robot
 
