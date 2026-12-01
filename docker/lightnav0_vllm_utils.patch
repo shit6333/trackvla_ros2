@@ -1,0 +1,29 @@
+diff --git a/src/lightnav/inference/vllm_utils.py b/src/lightnav/inference/vllm_utils.py
+index 8506933..49cfe99 100644
+--- a/src/lightnav/inference/vllm_utils.py
++++ b/src/lightnav/inference/vllm_utils.py
+@@ -387,7 +387,9 @@ def load_vllm_engine(config: InferenceConfig, num_frames: int = 64) -> Any:
+         # pooled tokens/frame) + long instructions (300-600 tokens) + template
+         # overhead. A hardcoded 2048 rejects 128-frame prompts, so scale with
+         # num_frames (floor 2048 so <=64-frame windows are unchanged); 64->2560, 128->4096.
+-        max_model_len=max(2048, num_frames * 24 + 1024),
++        # VLN_MAX_MODEL_LEN overrides it (e.g. a lighter slowfast config needs fewer
++        # tokens); the KV pool must still hold one sequence of this length.
++        max_model_len=int(os.environ.get("VLN_MAX_MODEL_LEN") or max(2048, num_frames * 24 + 1024)),
+         max_num_seqs=max_num_seqs,
+         gpu_memory_utilization=gpu_mem_util,
+         trust_remote_code=True,
+@@ -407,6 +409,13 @@ def load_vllm_engine(config: InferenceConfig, num_frames: int = 64) -> Any:
+         # GiB and failing with a negative KV budget under multi-server contention.
+         # Serving is short-output, so a small KV cache is plenty.
+         kv_cache_memory_bytes=kv_cache_bytes,
++        # KV cache element type (VLN_KV_CACHE_DTYPE, default "auto" = model dtype).
++        # "fp8" halves the cache, so VLN_KV_CACHE_GIB can drop to ~0.2 for one session.
++        kv_cache_dtype=os.environ.get("VLN_KV_CACHE_DTYPE", "auto"),
++        # Attention backend override (VLN_ATTN_BACKEND, e.g. TRITON_ATTN); unset = auto.
++        # FlashInfer JIT-compiles its fp8-KV kernels with nvcc, which the -base image
++        # lacks, so fp8 KV needs TRITON_ATTN here.
++        attention_backend=os.environ.get("VLN_ATTN_BACKEND") or None,
+     )
+     print("[lightnav] vLLM engine loaded.")
+     return llm

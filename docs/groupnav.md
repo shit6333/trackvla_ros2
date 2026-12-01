@@ -184,7 +184,7 @@ Watch `/vla/debug_image` in Foxglove (`scripts/run_foxglove.sh`). With
   - Made with LightNav-0's robot recipe: `refertrack_storage/logs/vram/quantize_lightnav_w8a16.py SRC DST --include-visual`.
   - That is weight-only int8 for all 356 Linear layers of the LLM and the ViT; the worst per-layer relative error is 0.026.
   - `eval_config.json` is unchanged, so the full 64-frame history is kept. LightNav-0's own robot config shortens it; we did not.
-- **Server config:** `docker/groupnav_robot_8gb.env`, which needs the local LightNav-0 `src` patch:
+- **Server config:** `docker/groupnav_robot_8gb.env`, which needs the LightNav-0 `src` patch `docker/lightnav0_vllm_utils.patch` (`git apply` it in LightNav-0, or use the bundle below). `GPU_MEM_UTIL` stays at the script default 0.12, as validated; the KV pool size is set by `VLN_KV_CACHE_GIB` (LightNav-0's own 8 GB config uses 0.25 the same way):
 
 ```bash
 ENV_FILE=docker/groupnav_robot_8gb.env SRC_MOUNT=<LightNav-0>/src \
@@ -210,9 +210,48 @@ The last two options leave the output byte-identical: 1080/1080 and 1780/1780 st
 
 - **The one join miss:** in `e1_test_os_0080_020`, bf16 stops at the last recorded step and int8 does not. Open-loop replay cannot show the next step.
 - **Server latency:** median 133–163 ms on the shared workstation GPU, about the same as bf16.
-- **Not measured yet:**
-  - latency and VRAM on the robot's own GPU;
-  - closed-loop GroupFPV join with int8.
+**Closed-loop GroupFPV join, int8 vs bf16** (vla session, 2026-12-01; 107 temp_val200
+episodes, every other scene list, paired with bf16 run `tv200_pointcot_mixv3_s16000`;
+dt 0.25, horizon 30, v_max 1.0; the int8 server above, batch 1). Preliminary, not a
+test-751 number; with n = 107 a paired difference of about ±8 points is not ruled out.
+
+| metric | int8 | bf16 | only int8 / only bf16 | exact McNemar p |
+| --- | --- | --- | --- | --- |
+| join | 60.7 | 61.7 | 6 / 7 | 1.0 |
+| join w/o occlusion | 81.3 | 79.4 | 7 / 5 | 0.77 |
+| wrong | 7.5 | 4.7 | 4 / 1 | 0.38 |
+| collide | 15.0 | 8.4 | 13 / 6 | 0.17 |
+
+- near 83.2 / 84.1, occluded 29.0 / 28.0, pspace 36.4 / 36.4, ospace_path 0.9 / 0.0.
+- **Collide:** the extra collisions are mostly `target_contact` (centre < 0.6 m to a
+  target member; 10 vs 2 episodes, closest 0.45–0.60 m). Wall and walker hits did not
+  rise. On the robot it may stop a little close to group members: watch for it, and
+  keep a collision monitor between the pipeline and the base.
+- **Latency:** int8 server median 146 ms, p95 188 ms per step (workstation GPU).
+- Results: `groupnav/eval/results_v2/tv200sub107_int8_pointcot_mixv3_s16000.json`.
+
+**Not measured yet:** latency and VRAM on the robot's own GPU.
+
+### Shipping the int8 server to the robot
+
+- **Bundle** (workstation): `/mnt/ext_usb_hdd/y_ricky/groupnav_ros/release_20261201/groupnav_int8_robot_20261201.tar` (+ `.sha256`).
+  It holds `pointcot_mix_v3_s16000_w8a16_vit/` (the checkpoint) and `lightnav0_src/`, the exact
+  LightNav-0 `src` the int8 server was validated with (upstream commit in `SOURCE.txt`, plus
+  `docker/lightnav0_vllm_utils.patch`).
+- **Image:** `lightnav:latest` is LightNav-0's own `Dockerfile` (x86-64, NVIDIA driver with CUDA 12.8 support).
+  Build it on the robot from the commit in `SOURCE.txt`, or `docker save lightnav:latest | gzip`
+  on the workstation (17 GB unpacked) and `docker load` it there.
+
+```bash
+# on the robot
+sha256sum -c groupnav_int8_robot_20261201.tar.sha256
+mkdir -p ~/groupnav && tar -xf groupnav_int8_robot_20261201.tar -C ~/groupnav
+git clone https://github.com/lightorigins/LightNav-0.git && cd LightNav-0 \
+  && git checkout <commit from SOURCE.txt> && docker build -t lightnav:latest . && cd ..
+cd trackvla_ros2
+ENV_FILE=docker/groupnav_robot_8gb.env SRC_MOUNT=~/groupnav/lightnav0_src \
+  scripts/groupnav_serve.sh ~/groupnav/pointcot_mix_v3_s16000_w8a16_vit
+```
 
 ## Later checkpoints
 
