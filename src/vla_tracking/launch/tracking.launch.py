@@ -23,6 +23,7 @@ from launch_ros.actions import Node
 
 from vla_tracking.cmd_vel_routing import (
     COLLISION_MONITOR,
+    FINAL_TOPIC,
     plan_cmd_vel_chain,
     VELOCITY_SMOOTHER,
 )
@@ -56,15 +57,23 @@ def _setup(context, *args, **kwargs):
     )
     enable_viz = _as_bool(LaunchConfiguration('enable_viz').perform(context))
     video_path = LaunchConfiguration('video_path').perform(context)
+    cmd_vel_topic = LaunchConfiguration('cmd_vel_topic').perform(context)
 
     plan = plan_cmd_vel_chain(enable_smoother, enable_monitor)
+
+    def _base(topic):
+        """Map the chain's final topic to the one the base listens to."""
+        return cmd_vel_topic if topic == FINAL_TOPIC else topic
+
+    # Empty keeps each node's image_topic from params_file.
+    image_override = {'image_topic': image_topic} if image_topic else {}
 
     actions = [
         LogInfo(
             msg=(
                 f'[vla_tracking] backend={backend}; '
                 f'executor publishes {plan.executor_output!r}; '
-                f'{plan.final_publisher} owns cmd_vel; '
+                f'{plan.final_publisher} owns {cmd_vel_topic!r}; '
                 f'chain={list(plan.enabled_names) or "bypassed"}'
             )
         ),
@@ -78,8 +87,8 @@ def _setup(context, *args, **kwargs):
                 params_file,
                 {
                     'backend': backend,
-                    'image_topic': image_topic,
                     'use_sim_time': use_sim_time,
+                    **image_override,
                 },
             ],
         ),
@@ -93,13 +102,12 @@ def _setup(context, *args, **kwargs):
             # With the chain bypassed this resolves to itself, so the executor
             # publishes the final topic directly rather than through a no-op
             # stage.
-            remappings=[('cmd_vel', plan.executor_output)],
+            remappings=[('cmd_vel', _base(plan.executor_output))],
         ),
     ]
 
     if enable_viz:
-        viz_overrides = {'image_topic': image_topic,
-                         'use_sim_time': use_sim_time}
+        viz_overrides = {'use_sim_time': use_sim_time, **image_override}
         if video_path:
             viz_overrides['video_path'] = video_path
         actions.append(
@@ -126,7 +134,7 @@ def _setup(context, *args, **kwargs):
                     # The smoother takes its topics by name, not by parameter.
                     remappings=[
                         ('cmd_vel', stage.input_topic),
-                        ('cmd_vel_smoothed', stage.output_topic),
+                        ('cmd_vel_smoothed', _base(stage.output_topic)),
                     ],
                 )
             )
@@ -144,7 +152,7 @@ def _setup(context, *args, **kwargs):
                         # rest of the chain.
                         {
                             'cmd_vel_in_topic': stage.input_topic,
-                            'cmd_vel_out_topic': stage.output_topic,
+                            'cmd_vel_out_topic': _base(stage.output_topic),
                         },
                     ],
                 )
@@ -188,8 +196,20 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument(
             'image_topic',
-            default_value='/camera/image_raw',
-            description='Monocular RGB input.',
+            default_value='',
+            description=(
+                'Monocular RGB input. Empty uses image_topic from '
+                'params_file.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'cmd_vel_topic',
+            default_value='cmd_vel',
+            description=(
+                'Topic the base listens to; the last stage of the chain '
+                '(executor, smoother or collision monitor) publishes it. '
+                'maica: /rover_twist.'
+            ),
         ),
         DeclareLaunchArgument(
             'use_sim_time',

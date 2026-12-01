@@ -1,0 +1,95 @@
+# OmTrackVLA on the maica robot (copied from the robot, 2026-12-01).
+#
+#   ros2 launch vla_tracking tracking.launch.py backend:=omtrackvla \
+#       params_file:=<share>/vla_tracking/config/tracking_maica.yaml \
+#       enable_velocity_smoother:=true cmd_vel_topic:=/rover_twist
+#
+# Without cmd_vel_topic the commands go to /cmd_vel, which nothing on maica
+# listens to (a dry run). Camera: the upper Xacti, /xacti/image_raw.
+
+vla_inference_node:
+  ros__parameters:
+    # Entry point name from the vla_tracking.backends group.
+    #   fake       - deterministic, no weights, for bring-up and tests
+    #   omtrackvla - the released 0.6B checkpoint, needs CUDA
+    backend: fake
+
+    image_topic: /xacti/image_raw # /camera/image_raw
+    base_frame: base_link
+
+    # The checkpoint was trained on frames 0.1 s apart, and its history
+    # carries explicit time indices, so the sampling cadence is a property the
+    # model learned rather than a free parameter. Measured inference is 46.6 ms
+    # in-pipeline, so a higher rate is achievable but has not been shown to
+    # help.
+    inference_rate: 10.0
+
+    # Frames older than this are skipped. Zero disables the check.
+    max_image_age: 0.0
+
+    status_rate: 5.0
+
+    # Empty falls back to HF_MODEL_DIR and OMTRACKVLA_SRC, which the container
+    # sets. No developer path is baked in.
+    model_dir: ''
+    source_path: ''
+
+    require_cuda: true
+
+    # Zero keeps the backend's own default. For OmTrackVLA that is 31, the
+    # value train.py and make_tracking_data.py were run with. The checkpoint
+    # does not record it, so nothing validates an override.
+    history_length: 0
+
+trajectory_executor_node:
+  ros__parameters:
+    # How many predicted waypoints one prediction may drive. One matches the
+    # released evaluator, which uses tau[0, 1] and then re-infers.
+    waypoints_to_execute: 1
+
+    # Stop if no trajectory has been accepted within this many seconds. Needs
+    # no clock agreement with the camera; this is the guard that stops the base
+    # when the upstream dies, and the only thing that ends a plan nothing has
+    # preempted. A plan holds its last segment until then, so this also bounds
+    # how long a dead upstream leaves the base moving: at full speed it is
+    # trajectory_timeout * max_linear_velocity metres.
+    trajectory_timeout: 0.3
+
+    command_rate: 20.0
+
+    # Scales: normalized command to metres and radians per second. Derived
+    # from the checkpoint's training environment; see sim/config/tracking_sim.yaml
+    # and D019 for the arithmetic. These follow the model, not the robot.
+    linear_scale: 3.75
+    lateral_scale: 2.5
+    angular_scale: 1.57
+
+    # Limits: what the base can actually deliver, applied by scaling the whole
+    # command down so the turning radius the model asked for survives.
+    #
+    # WARNING: not validated against any robot. These are the numbers to
+    # change when a platform is chosen, and the only ones. Note that no real
+    # base does 3.75 m/s, so a prediction near 1.0 will be limited here;
+    # whether the model's implied speeds are achievable at all is an open
+    # question.
+    max_linear_velocity: 0.2 # 0.3
+    max_lateral_velocity: 0.0
+    max_angular_velocity: 0.6 # 1.0
+
+    base_frame: base_link
+
+    # Reject predictions the backend marked invalid, which includes every
+    # warm-up prediction.
+    require_valid: true
+
+    # Reject a trajectory whose observation is older than this. Catches an
+    # upstream that keeps publishing a frozen frame, which the timeout above
+    # cannot see. Requires the camera clock to agree with this node's; set to
+    # zero if it does not.
+    max_trajectory_age: 0.0
+
+    # preserve - publish linear.y as predicted, matching the holonomic
+    #            simulator agent the checkpoint was evaluated on
+    # drop     - zero it for a base that cannot move sideways, logging how
+    #            much was discarded
+    lateral_policy: drop # preserve

@@ -1,9 +1,12 @@
 # groupnav on the maica robot (ZBOX, RTX 4070 8 GB, int8 server).
 # Copy of groupnav.yaml with the robot values taken from tracking_maica.yaml
 # (camera /xacti/image_raw, low speed limits, age checks off). Run with
-#   PARAMS_FILE=<this file> scripts/run_groupnav.sh enable_viz:=true enable_velocity_smoother:=true
-# The base listens on /rover_twist, which the robot's local tracking.launch.py
-# remaps the velocity smoother's output to, so the smoother must be enabled.
+#   PARAMS_FILE=<this file> scripts/run_groupnav.sh enable_viz:=true \
+#       enable_velocity_smoother:=true cmd_vel_topic:=/rover_twist      (drives the base)
+#   Without cmd_vel_topic the commands go to /cmd_vel, which nothing on maica
+#   listens to: a dry run.
+# The base listens on /rover_twist (cmd_vel_topic); keep the velocity smoother
+# in the chain on the real base.
 #
 # Parameters for the groupnav backend (LightNav-0 fine-tune, FPV group join).
 #

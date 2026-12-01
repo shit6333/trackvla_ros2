@@ -171,6 +171,13 @@ ros2 action send_goal /vla/track_target vla_tracking_interfaces/action/TrackTarg
 Watch `/vla/debug_image` in Foxglove (`scripts/run_foxglove.sh`). With
 `stop_behavior: finish`, the goal ends as succeeded when the model stops.
 
+**maica robots** (ZBOX, RTX 4070 laptop 8 GB, base on `/rover_twist`): use
+`config/groupnav_maica.yaml` (or `tracking_maica.yaml` for OmTrackVLA) and add
+`enable_velocity_smoother:=true cmd_vel_topic:=/rover_twist` to drive the base.
+Without `cmd_vel_topic` the chain publishes `/cmd_vel`, which nothing on maica
+listens to, so that is the dry run. `image_topic:=` is optional; empty uses the
+params file.
+
 **5. Bring-up order** (as in deployment.md):
 1. wheels up, `backend:=fake`;
 2. wheels up, `backend:=groupnav`, and check that `/cmd_vel` and the overlay make sense;

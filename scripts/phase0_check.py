@@ -107,9 +107,15 @@ def _check_cuda() -> str:
     major, minor = torch.cuda.get_device_capability(0)
     required = f"sm_{major}{minor}"
     arch_list = torch.cuda.get_arch_list()
-    if required not in arch_list:
+    # Binary compatibility within a major version: an sm_86 kernel runs on an
+    # sm_89 device (RTX 40 laptop GPUs on the maica robots), so require some
+    # sm_<major><m> with m <= minor rather than the exact tag.
+    supported = sorted(int(a.split("_")[1]) for a in arch_list if a.startswith("sm_"))
+    covered = [sm for sm in supported if sm // 10 == major and sm <= major * 10 + minor]
+    if not covered:
         raise RuntimeError(
-            f"torch build lacks {required} kernels (has: {' '.join(arch_list)})"
+            f"torch build has no compatible kernels for {required} "
+            f"(has: {' '.join(arch_list)})"
         )
 
     state["device"] = torch.device("cuda")
