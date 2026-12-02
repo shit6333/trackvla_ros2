@@ -2,11 +2,12 @@
 # Copy of groupnav.yaml with the robot values taken from tracking_maica.yaml
 # (camera /xacti/image_raw, low speed limits, age checks off). Run with
 #   PARAMS_FILE=<this file> scripts/run_groupnav.sh enable_viz:=true \
-#       enable_velocity_smoother:=true cmd_vel_topic:=/rover_twist      (drives the base)
+#       enable_velocity_smoother:=true cmd_vel_topic:=<base topic>   (drives the base)
+#   <base topic>: /rover_twist on maica 01 (base listens directly);
+#   /cmd_vel_base on maica 02 (its cmd_vel_muxer owns /rover_twist; do not
+#   publish /rover_twist there). Check with: ros2 topic info /rover_twist -v
 #   Without cmd_vel_topic the commands go to /cmd_vel, which nothing on maica
-#   listens to: a dry run.
-# The base listens on /rover_twist (cmd_vel_topic); keep the velocity smoother
-# in the chain on the real base.
+#   listens to: a dry run. Keep the velocity smoother on the real base.
 #
 # Parameters for the groupnav backend (LightNav-0 fine-tune, FPV group join).
 #
@@ -41,6 +42,16 @@ vla_inference_node:
     # server resizes internally); set 640/480 to match eval exactly.
     send_width: 640
     send_height: 480
+    # Centre-crop to 4:3 before sending: the checkpoint was trained on 4:3
+    # frames. Every frame is resized to the model's 448x256 input, so an uncropped
+    # 16:9 frame is squeezed less than the 4:3 training frames and people look about
+    # 1.3x wider (sim, ZED geometry: stops ~13 cm farther, place_ok 82 -> 71 %).
+    # No-op for a 4:3 camera.
+    crop_aspect: 1.3333
+    # Motion-blur filter: send the sharpest frame (variance of the Laplacian) of the
+    # last sharpest_window seconds instead of the newest; adds at most that much
+    # image age. 0 = newest frame. 0.25 = one inference step at 4 Hz.
+    sharpest_window: 0.0
 
     # finish   - a stop prediction ends the goal as succeeded (GroupFPV eval
     #            ends the episode at the first policy stop)
@@ -93,9 +104,13 @@ vla_viz_node:
     # Training cameras vary per episode (GroupFPV hfov ~90-128 deg, height
     # ~0.8-1.4 m, pitch 0-5 deg up). Set these to the robot's camera.
     hfov_deg: 90.0
-    camera_height: 1.2
-    camera_pitch_deg: 0.0
-    camera_forward_offset: 0.0
+    # TF base_footprint -> xacti_camera_link on maica 02 (2026-12-01): x 0.048,
+    # z 1.018 m, pitch 20 deg UP (ROS RPY -20 deg). Training cameras pitch 0-9
+    # deg up, so this camera looks far higher than anything the model saw.
+    # hfov_deg is a guess until the camera is calibrated.
+    camera_height: 1.02
+    camera_pitch_deg: 20.0
+    camera_forward_offset: 0.05
     linear_scale: 1.0
     lateral_scale: 1.0
     angular_scale: 1.5
@@ -104,6 +119,8 @@ vla_viz_node:
     # so it is always visible; direction and curvature are right, distances
     # are pushed out. projected: true floor projection (near waypoints fall
     # below a level camera's frame).
+    # Same crop as vla_inference_node, so the debug image is what the model sees.
+    crop_aspect: 1.3333
     trajectory_overlay: anchored
     # The 3 m top-down view in the bottom-right corner.
     show_top_down_inset: true

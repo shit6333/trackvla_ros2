@@ -26,7 +26,7 @@ from sensor_msgs.msg import Image
 
 from vla_tracking.backend_interface import BackendError, Observation
 from vla_tracking.backend_loader import load_backend
-from vla_tracking.image_buffer import LatestFrame
+from vla_tracking.image_buffer import LatestFrame, SharpestFrame
 
 from vla_tracking_interfaces.action import TrackTarget
 from vla_tracking_interfaces.msg import (
@@ -72,6 +72,13 @@ class VlaInferenceNode(Node):
         self.declare_parameter('server_url', '')
         self.declare_parameter('send_width', 0)
         self.declare_parameter('send_height', 0)
+        # Centre-crop each frame to this width/height ratio before sending;
+        # 0 sends the whole frame. 1.3333 = the 4:3 frames the groupnav
+        # checkpoint was trained on.
+        self.declare_parameter('crop_aspect', 0.0)
+        # Motion-blur filter: > 0 keeps the frames of the last sharpest_window seconds and
+        # sends the sharpest of them (variance of the Laplacian); 0 = newest frame only.
+        self.declare_parameter('sharpest_window', 0.0)
         # What a prediction with stop=True does to the goal; see STOP_*.
         # Read again at the start of every goal, so `ros2 param set` switches
         # it between tasks without restarting the node.
@@ -87,7 +94,8 @@ class VlaInferenceNode(Node):
         )
 
         self._bridge = CvBridge()
-        self._latest = LatestFrame()
+        window = float(self.get_parameter('sharpest_window').value)
+        self._latest = SharpestFrame(window) if window > 0 else LatestFrame()
 
         self._state_lock = threading.Lock()
         self._task_state = VlaStatus.IDLE
@@ -189,6 +197,9 @@ class VlaInferenceNode(Node):
         )
         if send_size[0] > 0 and send_size[1] > 0:
             config['send_size'] = send_size
+        crop_aspect = float(self.get_parameter('crop_aspect').value)
+        if crop_aspect > 0.0:
+            config['crop_aspect'] = crop_aspect
 
         try:
             self._backend = load_backend(self._backend_name)

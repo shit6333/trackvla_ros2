@@ -38,6 +38,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
+from vla_tracking.image_crop import crop_box
 from vla_tracking_interfaces.msg import VlaCoT, VlaStatus, VlaTrajectory
 
 NANOSECONDS_PER_SECOND = 1_000_000_000
@@ -158,6 +159,9 @@ class VlaVizNode(Node):
         self.declare_parameter('debug_image_width', 640)
         self.declare_parameter('debug_image_height', 480)
         self.declare_parameter('debug_jpeg_quality', 80)
+        # Same as vla_inference_node's crop_aspect, so the debug image shows
+        # the part of the frame the model is sent.
+        self.declare_parameter('crop_aspect', 0.0)
 
         p = self.get_parameter
         self._hfov = float(p('hfov_deg').value)
@@ -173,6 +177,7 @@ class VlaVizNode(Node):
         self._inset = bool(p('show_top_down_inset').value)
         self._out_width = int(p('debug_image_width').value)
         self._out_height = int(p('debug_image_height').value)
+        self._crop_aspect = float(p('crop_aspect').value)
         self._jpeg_quality = int(p('debug_jpeg_quality').value)
         self._base_frame = str(p('base_frame').value)
         self._video_path = str(p('video_path').value)
@@ -261,14 +266,17 @@ class VlaVizNode(Node):
                                    throttle_duration_sec=5.0)
             return
         source_size = (frame.shape[1], frame.shape[0])
+        crop = crop_box(frame.shape[1], frame.shape[0], self._crop_aspect)
+        x0, y0, cw, ch = crop
+        frame = frame[y0:y0 + ch, x0:x0 + cw]
         if self._out_width > 0:
             height = self._out_height if self._out_height > 0 else int(
                 round(frame.shape[0] * self._out_width / frame.shape[1]))
-            if (self._out_width, height) != source_size:
+            if (self._out_width, height) != (frame.shape[1], frame.shape[0]):
                 frame = cv2.resize(frame, (self._out_width, height),
                                    interpolation=cv2.INTER_AREA)
         self._draw(frame, trajectory, metric, self._cots.get(stamp),
-                   source_size)
+                   source_size, crop)
         out = self._bridge.cv2_to_imgmsg(frame, 'bgr8')
         out.header = image_msg.header
         self._image_publisher.publish(out)
@@ -285,12 +293,13 @@ class VlaVizNode(Node):
 
     # -- drawing --------------------------------------------------------------
 
-    def _intrinsics(self, width, height, source_size=None):
+    def _intrinsics(self, width, height, source_size=None, crop=None):
         """
         Pinhole intrinsics for a frame of width x height pixels.
 
-        They are computed for the camera frame (source_size) and scaled per
-        axis to the drawn frame, which stays right when the debug image is
+        They are computed for the camera frame (source_size), shifted by the
+        centre crop (x0, y0, crop_width, crop_height) and scaled per axis to
+        the drawn frame, which stays right when the debug image is cropped or
         resized to a different aspect ratio.
         """
         src_w, src_h = source_size or (width, height)
@@ -301,17 +310,19 @@ class VlaVizNode(Node):
         else:
             fx = (src_w / 2.0) / math.tan(math.radians(self._hfov) / 2.0)
             fy, cx, cy = fx, src_w / 2.0, src_h / 2.0
-        sx, sy = width / src_w, height / src_h
-        return (fx * sx, fy * sy, cx * sx, cy * sy)
+        x0, y0, crop_w, crop_h = crop or (0, 0, src_w, src_h)
+        sx, sy = width / crop_w, height / crop_h
+        return (fx * sx, fy * sy, (cx - x0) * sx, (cy - y0) * sy)
 
-    def _draw(self, frame, trajectory, metric, cot, source_size=None):
+    def _draw(self, frame, trajectory, metric, cot, source_size=None,
+              crop=None):
         h, w = frame.shape[:2]
         scale = max(w / 640.0, 0.5)
         thick = max(1, int(round(2 * scale)))
 
         notes = []
         if len(metric) >= 2:
-            intrinsics = self._intrinsics(w, h, source_size)
+            intrinsics = self._intrinsics(w, h, source_size, crop)
             offset = self._offset
             if self._overlay != 'projected':
                 edge = bottom_edge_distance(intrinsics, h, self._cam_h,

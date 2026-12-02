@@ -66,6 +66,7 @@ class GroupnavBackend:
         self._instruction: Optional[str] = None
         self._seq = 0
         self._send_size = None
+        self._crop_aspect = 0.0
         self._frame_id = DEFAULT_FRAME_ID
         self._client_id = f'groupnav_ros_{os.getpid()}'
         self._last_server_ms = 0.0
@@ -90,6 +91,7 @@ class GroupnavBackend:
         )
         size = config.get('send_size')
         self._send_size = tuple(int(v) for v in size) if size else None
+        self._crop_aspect = float(config.get('crop_aspect', 0.0) or 0.0)
         self._frame_id = str(config.get('frame_id', DEFAULT_FRAME_ID))
         try:
             self._connect()
@@ -162,6 +164,8 @@ class GroupnavBackend:
                 f'{FULL_ANGULAR} rad/s'
             ),
             'send_size': str(self._send_size or 'camera size'),
+            'crop_aspect': (f'{self._crop_aspect:.4f} (centre crop)'
+                            if self._crop_aspect > 0 else 'off'),
         }
 
     @property
@@ -235,10 +239,13 @@ class GroupnavBackend:
         )
 
     def _encode(self, rgb: np.ndarray):
-        """JPEG-encode a frame, resized to send_size when one is set."""
+        """JPEG-encode a frame, centre-cropped and resized when configured."""
         from PIL import Image
 
-        image = Image.fromarray(rgb)
+        from vla_tracking.image_crop import crop_box
+
+        x0, y0, cw, ch = crop_box(rgb.shape[1], rgb.shape[0], self._crop_aspect)
+        image = Image.fromarray(rgb[y0:y0 + ch, x0:x0 + cw])
         if self._send_size and image.size != self._send_size:
             image = image.resize(self._send_size, Image.BILINEAR)
         buffer = io.BytesIO()
